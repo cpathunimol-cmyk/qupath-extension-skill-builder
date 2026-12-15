@@ -76,6 +76,8 @@ public class SkillBuilderStage extends Stage {
     private static final StringProperty MODEL_OLLAMA = PathPrefs.createPersistentPreference("ext.skillbuilder.ollamaModel", "");
     private static final StringProperty MODEL_OPENAI = PathPrefs.createPersistentPreference("ext.skillbuilder.openaiModel", "");
     private static final IntegerProperty MAX_SIDE = PathPrefs.createPersistentPreference("ext.skillbuilder.maxSide", 1024);
+    private static final IntegerProperty LOCAL_TIMEOUT = PathPrefs.createPersistentPreference("ext.skillbuilder.localTimeoutMin", 10);
+    private static final BooleanProperty SKIP_EXISTING = PathPrefs.createPersistentPreference("ext.skillbuilder.skipExisting", true);
     private static final BooleanProperty IMAGES = PathPrefs.createPersistentPreference("ext.skillbuilder.images", true);
 
     static final String GUIDE_URL = "https://github.com/cpathunimol-cmyk/qupath-extension-skill-builder#readme";
@@ -110,6 +112,7 @@ public class SkillBuilderStage extends Stage {
     private final TextField entitiesField = new TextField();
     private final CheckBox noLlmBox = new CheckBox("No LLM: copy the cleaned source text");
     private final CheckBox imagesBox = new CheckBox("Open-licence images from wiki pages");
+    private final CheckBox skipBox = new CheckBox("Skip what already has a card or draft");
     // Review
     private final ListView<String> draftList = new ListView<>();
     private final Map<String, Distill.DraftInfo> draftInfo = new LinkedHashMap<>();
@@ -156,7 +159,8 @@ public class SkillBuilderStage extends Stage {
             var p = running.get();
             if (p != null)
                 p.destroyForcibly();
-            say("Stopping after the current step...");
+            Llm.abort();
+            say("Stopping...");
         });
         var spinner = new ProgressIndicator();
         spinner.setPrefSize(18, 18);
@@ -405,6 +409,7 @@ public class SkillBuilderStage extends Stage {
     private Llm.Config llm() {
         var b = backendBox.getValue();
         String model = modelBox.getValue() == null ? "" : modelBox.getValue().strip();
+        Llm.localTimeoutMinutes = Math.max(1, LOCAL_TIMEOUT.get());
         String cmd = claudeCommand(CLAUDE_CMD.get());
         if (b == Llm.Backend.CLAUDE && !cmd.equals(CLAUDE_CMD.get() == null ? "" : CLAUDE_CMD.get().trim()))
             say("Note: the shared 'claude command' setting is '" + CLAUDE_CMD.get().trim()
@@ -463,6 +468,9 @@ public class SkillBuilderStage extends Stage {
         entitiesField.setPromptText("Entities (optional, comma-separated). Empty: wiki page = one card; documents: the LLM lists them");
         HBox.setHgrow(entitiesField, Priority.ALWAYS);
         noLlmBox.setTooltip(new Tooltip("Faithful and fast, but long: use for open-licence wikis. Cards then carry the source's own wording."));
+        skipBox.selectedProperty().bindBidirectional(SKIP_EXISTING);
+        skipBox.setTooltip(new Tooltip("Makes a rerun pick up where the last one stopped: entities that already have an approved card or "
+                + "a draft, or that the source doesn't cover, are not asked for again. Untick to redo everything."));
         imagesBox.selectedProperty().bindBidirectional(IMAGES);
         imagesBox.setTooltip(new Tooltip("Downloads up to 3 images per page from Wikimedia Commons, CC BY / CC BY-SA / CC0 / public domain only"));
         var make = new Button("Make draft cards");
@@ -476,7 +484,7 @@ public class SkillBuilderStage extends Stage {
         note.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         note.setStyle("-fx-opacity: 0.75;");
         var box = new VBox(6, row(addWeb, addWiki, addDoc, remove), table, note,
-                row(entitiesField), row(noLlmBox, imagesBox, new Label("  Selected sources, or all if none:"), make));
+                row(entitiesField), row(noLlmBox, imagesBox, skipBox, new Label("  Selected sources, or all if none:"), make));
         box.setPadding(new Insets(8));
         return box;
     }
@@ -591,7 +599,7 @@ public class SkillBuilderStage extends Stage {
             return;
         }
         var options = new Pipeline.Options(entitiesField.getText(), llm(), noLlmBox.isSelected(), imagesBox.isSelected(),
-                MAX_SIDE.get());
+                MAX_SIDE.get(), skipBox.isSelected());
         say("\nMaking draft cards from " + chosen.size() + " source(s) with "
                 + (options.noLlm() ? "no LLM (cleaned source text)" : options.llm().describe()) + "...");
         run(() -> {
@@ -1172,6 +1180,9 @@ public class SkillBuilderStage extends Stage {
                     org.slf4j.LoggerFactory.getLogger(SkillBuilderStage.class).error("Skill Builder step failed", e);
                 }
             } finally {
+                String freed = Llm.unloadUsed();
+                if (freed != null)
+                    say("Released " + freed + " from memory.");
                 Platform.runLater(() -> busy.set(false));
             }
         });

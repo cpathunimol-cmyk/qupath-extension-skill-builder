@@ -17,6 +17,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -93,7 +96,7 @@ final class Llm {
             }
         }, HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
         try {
-            return complete(c, system, user);
+            return completeNow(c, system, user, log);
         } finally {
             beat.cancel(false);
         }
@@ -106,12 +109,66 @@ final class Llm {
     }
 
     static String complete(Config c, String system, String user) throws IOException, InterruptedException {
+        return completeNow(c, system, user, s -> { });
+    }
+
+    private static String completeNow(Config c, String system, String user, Consumer<String> log)
+            throws IOException, InterruptedException {
         String out = switch (c.backend()) {
             case CLAUDE -> claude(c, system, user);
-            case OLLAMA -> ollama(c, system, user);
-            case OPENAI -> openAi(c, system, user);
+            case OLLAMA -> ollama(c, system, user, log);
+            case OPENAI -> openAi(c, system, user, log);
         };
         return out.replaceAll("(?s)<think>.*?</think>", "").strip();
+    }
+
+    // ---------------------------------------------------------------- limits for local models
+
+    /**
+     * Most tokens a local model may write for one answer. Without a cap, a model that falls into a repetition loop
+     * keeps writing until the request times out (one run was stuck for an hour). A card needs well under 2,000.
+     */
+    static final int MAX_NEW_TOKENS = 4096;
+
+    /** Minutes to wait for one local-model answer before giving up. Set from the "ext.skillbuilder.localTimeoutMin" preference. */
+    static volatile int localTimeoutMinutes = 10;
+
+    /** The request being waited for, so that Stop can cancel it. */
+    private static final AtomicReference<CompletableFuture<?>> IN_FLIGHT = new AtomicReference<>();
+
+    /** Cancels the local-model request that is being waited for, if any. Closing the connection makes Ollama stop writing. */
+    static void abort() {
+        var f = IN_FLIGHT.get();
+        if (f != null)
+            f.cancel(true);
+    }
+
+    /**
+     * Asks Ollama to drop the model from memory now instead of keeping it for its default 5 minutes (about 20 GB for a
+     * 26B model). Best effort: never throws. Returns true if Ollama accepted the request.
+     */
+    private static final AtomicReference<Config> USED_OLLAMA = new AtomicReference<>();
+
+    /** Unloads the Ollama model that was used since the last call, if any. Returns its name, or null if nothing was unloaded. */
+    static String unloadUsed() {
+        var c = USED_OLLAMA.getAndSet(null);
+        return c != null && unload(c) ? c.model() : null;
+    }
+
+    static boolean unload(Config c) {
+        if (c.backend() != Backend.OLLAMA || c.model() == null || c.model().isBlank())
+            return false;
+        try {
+            var body = new JsonObject();
+            body.addProperty("model", c.model());
+            body.addProperty("keep_alive", 0);
+            var req = HttpRequest.newBuilder(URI.create(trim(c.url()) + "/api/generate"))
+                    .header("Content-Type", "application/json").timeout(Duration.ofSeconds(10))
+                    .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body), StandardCharsets.UTF_8)).build();
+            return HTTP.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() < 300;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // ---------------------------------------------------------------- Claude Code CLI
@@ -170,9 +227,10 @@ final class Llm {
 
     // ---------------------------------------------------------------- Ollama
 
-    private static String ollama(Config c, String system, String user) throws IOException, InterruptedException {
+    private static String ollama(Config c, String system, String user, Consumer<String> log) throws IOException, InterruptedException {
         if (c.model() == null || c.model().isBlank())
             throw new IOException("Choose an Ollama model first (press ↻ to list them)");
+        USED_OLLAMA.set(c);
         var body = new JsonObject();
         body.addProperty("model", c.model());
         body.addProperty("stream", false);
@@ -184,14 +242,17 @@ final class Llm {
         while (ctx < tokens && ctx < 32768)
             ctx *= 2;
         opts.addProperty("num_ctx", ctx);
+        opts.addProperty("num_predict", MAX_NEW_TOKENS);
         body.add("options", opts);
         JsonObject r = post(trim(c.url()) + "/api/chat", body);
+        if (r.has("done_reason") && "length".equals(r.get("done_reason").getAsString()))
+            log.accept("  warning: the model hit the " + MAX_NEW_TOKENS + "-token limit, so this answer is cut short");
         return r.getAsJsonObject("message").get("content").getAsString();
     }
 
     // ---------------------------------------------------------------- OpenAI-compatible (colibri, LM Studio, llama.cpp)
 
-    private static String openAi(Config c, String system, String user) throws IOException, InterruptedException {
+    private static String openAi(Config c, String system, String user, Consumer<String> log) throws IOException, InterruptedException {
         String model = c.model();
         if (model == null || model.isBlank()) {
             var ids = models(c.backend(), c.url());
@@ -203,10 +264,15 @@ final class Llm {
         body.addProperty("model", model);
         body.addProperty("stream", false);
         body.addProperty("temperature", 0.2);
+        body.addProperty("max_tokens", MAX_NEW_TOKENS);
         body.addProperty("enable_thinking", false);
         body.add("messages", messages(system, user));
         JsonObject r = post(trim(c.url()) + "/v1/chat/completions", body);
-        return r.getAsJsonArray("choices").get(0).getAsJsonObject().getAsJsonObject("message").get("content").getAsString();
+        var choice = r.getAsJsonArray("choices").get(0).getAsJsonObject();
+        if (choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()
+                && "length".equals(choice.get("finish_reason").getAsString()))
+            log.accept("  warning: the model hit the " + MAX_NEW_TOKENS + "-token limit, so this answer is cut short");
+        return choice.getAsJsonObject("message").get("content").getAsString();
     }
 
     // ---------------------------------------------------------------- shared
@@ -244,7 +310,7 @@ final class Llm {
 
     private static JsonObject post(String url, JsonObject body) throws IOException, InterruptedException {
         var req = HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "application/json")
-                .timeout(Duration.ofMinutes(60))
+                .timeout(Duration.ofMinutes(Math.max(1, localTimeoutMinutes)))
                 .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(body), StandardCharsets.UTF_8)).build();
         return send(req, url);
     }
@@ -255,10 +321,29 @@ final class Llm {
 
     private static JsonObject send(HttpRequest req, String url) throws IOException, InterruptedException {
         HttpResponse<String> res;
+        var future = HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        IN_FLIGHT.set(future);
         try {
-            res = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        } catch (java.net.ConnectException e) {
-            throw new IOException("Can't reach " + url + " - is the server running?");
+            res = future.get();
+        } catch (CancellationException e) {
+            throw new IOException("Stopped");
+        } catch (ExecutionException e) {
+            Throwable t = e.getCause() == null ? e : e.getCause();
+            if (t instanceof CancellationException)
+                throw new IOException("Stopped");
+            if (t instanceof java.net.ConnectException)
+                throw new IOException("Can't reach " + url + " - is the server running?");
+            if (t instanceof java.net.http.HttpTimeoutException)
+                throw new IOException("No answer from " + url + " within " + localTimeoutMinutes
+                        + " min (the model may be stuck); gave up");
+            if (t instanceof IOException io)
+                throw io;
+            throw new IOException(t.toString(), t);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            throw e;
+        } finally {
+            IN_FLIGHT.compareAndSet(future, null);
         }
         if (res.statusCode() >= 400)
             throw new IOException("HTTP " + res.statusCode() + " from " + url + ": " + Util.cut(res.body(), 300));

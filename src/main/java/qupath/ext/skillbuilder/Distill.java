@@ -106,6 +106,7 @@ final class Distill {
         String user = "List the distinct entities that the TEXT below describes in enough detail for a reference card "
                 + "(at least a few sentences of specific features): diagnoses, lesions or tumour types, or topics such as "
                 + "a grading system, an IHC panel or a reporting protocol. Use the text's own names, in its language. "
+                + "Each item is only the name (a few words), with no explanation or definition after it. "
                 + "Reply with a JSON array of strings only, at most 25 items, most important first.\n\n"
                 + "TEXT (" + f.title() + "):\n\"\"\"\n" + text + "\n\"\"\"";
         String reply = Llm.complete(llm, system, user, log);
@@ -114,16 +115,32 @@ final class Distill {
         if (a >= 0 && b > a) {
             try {
                 JsonArray arr = JsonParser.parseString(reply.substring(a, b + 1)).getAsJsonArray();
-                arr.forEach(e -> out.add(e.getAsString().strip()));
+                arr.forEach(e -> out.add(shortName(e.getAsString())));
             } catch (Exception ignored) {
             }
         }
         if (out.isEmpty())
             for (String line : reply.split("\n"))
                 if (line.strip().matches("^([-*]|\\d+[.)])\\s+.+"))
-                    out.add(line.strip().replaceFirst("^([-*]|\\d+[.)])\\s+", "").replace("\"", ""));
+                    out.add(shortName(line.strip().replaceFirst("^([-*]|\\d+[.)])\\s+", "").replace("\"", "")));
         out.removeIf(String::isBlank);
         return new ArrayList<>(out).subList(0, Math.min(25, out.size()));
+    }
+
+    /**
+     * Just the name of an entity. Local models often answer "Name: a long explanation", which would become a card title
+     * and a file name of a hundred characters: keep what comes before the first ": ", and cap the length.
+     */
+    static String shortName(String raw) {
+        String t = raw == null ? "" : raw.strip();
+        int colon = t.indexOf(": ");
+        if (colon >= 3)
+            t = t.substring(0, colon).strip();
+        if (t.length() > 100) {
+            int cut = t.lastIndexOf(' ', 100);
+            t = t.substring(0, cut > 40 ? cut : 100).strip();
+        }
+        return t;
     }
 
     // ---------------------------------------------------------------- excerpts
