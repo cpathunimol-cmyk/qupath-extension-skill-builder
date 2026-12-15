@@ -405,7 +405,20 @@ public class SkillBuilderStage extends Stage {
     private Llm.Config llm() {
         var b = backendBox.getValue();
         String model = modelBox.getValue() == null ? "" : modelBox.getValue().strip();
-        return new Llm.Config(b, model, b.local() ? urlPref(b).get() : "", CLAUDE_CMD.get(), running);
+        String cmd = claudeCommand(CLAUDE_CMD.get());
+        if (b == Llm.Backend.CLAUDE && !cmd.equals(CLAUDE_CMD.get() == null ? "" : CLAUDE_CMD.get().trim()))
+            say("Note: the shared 'claude command' setting is '" + CLAUDE_CMD.get().trim()
+                    + "' (set by QuPath LLM Assistant), which is not Claude Code. Using 'claude' instead.");
+        return new Llm.Config(b, model, b.local() ? urlPref(b).get() : "", cmd, running);
+    }
+
+    /**
+     * The command that starts Claude Code. The setting is shared with QuPath LLM Assistant, which can hold something
+     * else (e.g. "ollama" for its Ollama backend); running that with Claude's options fails, so fall back to "claude".
+     */
+    static String claudeCommand(String shared) {
+        String c = shared == null ? "" : shared.trim();
+        return c.toLowerCase(java.util.Locale.ROOT).contains("claude") ? c : "claude";
     }
 
     // ================================================================ 1 sources
