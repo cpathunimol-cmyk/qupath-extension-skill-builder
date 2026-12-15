@@ -1149,12 +1149,36 @@ public class SkillBuilderStage extends Stage {
                 job.run();
             } catch (InterruptedException e) {
                 say("Stopped.");
-            } catch (Exception e) {
-                say(cancel.get() ? "Stopped." : "Error: " + e.getMessage());
+            } catch (Throwable e) {
+                // Throwable, not Exception: a class-loading problem (NoClassDefFoundError, LinkageError...) is an Error,
+                // and would otherwise end the task silently, leaving the log stuck on its last line
+                if (cancel.get() && e instanceof Exception) {
+                    say("Stopped.");
+                } else {
+                    say("Error: " + describe(e));
+                    org.slf4j.LoggerFactory.getLogger(SkillBuilderStage.class).error("Skill Builder step failed", e);
+                }
             } finally {
                 Platform.runLater(() -> busy.set(false));
             }
         });
+    }
+
+    /** "NoClassDefFoundError: org/x/Y (caused by ClassNotFoundException: org.x.Y)": never just "null". */
+    static String describe(Throwable e) {
+        var sb = new StringBuilder(e.getClass().getSimpleName());
+        if (e.getMessage() != null)
+            sb.append(": ").append(e.getMessage());
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root)
+            root = root.getCause();
+        if (root != e) {
+            sb.append(" (caused by ").append(root.getClass().getSimpleName());
+            if (root.getMessage() != null)
+                sb.append(": ").append(root.getMessage());
+            sb.append(")");
+        }
+        return sb.toString();
     }
 
     private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
