@@ -44,6 +44,13 @@ final class Distill {
             Map.entry("Associated Dx", "Associated diagnoses"), Map.entry("Clinical history", "Clinical history"));
 
     /** A draft as saved in staging, with what the checker found. */
+    /** The model gave no usable text (cut off while thinking, or empty): not the same as "the source doesn't cover it". */
+    static final class EmptyReply extends IOException {
+        EmptyReply(String msg) {
+            super(msg);
+        }
+    }
+
     static final class DraftInfo {
         String entity;
         String organ;
@@ -215,8 +222,11 @@ final class Distill {
                     + "- Output only the card body in this layout (omit empty fields and sections, no title line):\n\n"
                     + cardTemplate(skill).strip() + "\n\n"
                     + "SOURCE TEXT (from " + f.citation() + "):\n\"\"\"\n" + excerpt + "\n\"\"\"";
-            body = cleanReply(Llm.complete(llm, system, user, log));
-            if (body.isBlank() || body.strip().startsWith("NOT_COVERED")) {
+            String raw = Llm.complete(llm, system, user, log);
+            body = cleanReply(raw);
+            if (body.isBlank())
+                throw new EmptyReply(entity + ": the model ran out of tokens before writing the card (thinking uses them too)");
+            if (body.strip().startsWith("NOT_COVERED")) {
                 log.accept("  " + entity + ": not covered by this source - skipped");
                 return null;
             }

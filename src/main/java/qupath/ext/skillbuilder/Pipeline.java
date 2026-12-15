@@ -138,7 +138,14 @@ final class Pipeline {
                     continue;
                 }
                 long t0 = System.currentTimeMillis();
-                var info = Distill.draft(skill, s, f, entity, o.llm(), o.noLlm(), log);
+                Distill.DraftInfo info;
+                try {
+                    info = Distill.draft(skill, s, f, entity, o.llm(), o.noLlm(), log);
+                } catch (Distill.EmptyReply e) {
+                    log.accept("  " + e.getMessage() + " - skipped; the next run will try it again"
+                            + (Llm.localThinking ? "" : ", or tick 'Local models think first' if this keeps happening"));
+                    continue;
+                }
                 if (info == null) {
                     if (remember) {
                         memo.notCovered.add(entity);

@@ -133,6 +133,14 @@ final class Llm {
     /** Minutes to wait for one local-model answer before giving up. Set from the "ext.skillbuilder.localTimeoutMin" preference. */
     static volatile int localTimeoutMinutes = 10;
 
+    /** Whether local models may "think" before answering. Off by default: thinking can use up the whole answer budget. */
+    static volatile boolean localThinking = false;
+
+    /** Most tokens a local model may write: thinking models need room for their reasoning as well. */
+    private static int maxNewTokens() {
+        return localThinking ? 16384 : MAX_NEW_TOKENS;
+    }
+
     /** The request being waited for, so that Stop can cancel it. */
     private static final AtomicReference<CompletableFuture<?>> IN_FLIGHT = new AtomicReference<>();
 
@@ -235,19 +243,23 @@ final class Llm {
         body.addProperty("model", c.model());
         body.addProperty("stream", false);
         body.add("messages", messages(system, user));
+        body.addProperty("think", localThinking);
         var opts = new JsonObject();
         opts.addProperty("temperature", 0.2);
-        int tokens = (system.length() + user.length()) * 2 / 7 + 3000;
+        int tokens = (system.length() + user.length()) * 2 / 7 + (localThinking ? 12000 : 3000);
         int ctx = 4096;
         while (ctx < tokens && ctx < 32768)
             ctx *= 2;
         opts.addProperty("num_ctx", ctx);
-        opts.addProperty("num_predict", MAX_NEW_TOKENS);
+        opts.addProperty("num_predict", maxNewTokens());
         body.add("options", opts);
         JsonObject r = post(trim(c.url()) + "/api/chat", body);
         if (r.has("done_reason") && "length".equals(r.get("done_reason").getAsString()))
-            log.accept("  warning: the model hit the " + MAX_NEW_TOKENS + "-token limit, so this answer is cut short");
-        return r.getAsJsonObject("message").get("content").getAsString();
+            log.accept("  warning: the model hit the " + maxNewTokens() + "-token limit, so this answer is cut short");
+        String text = r.getAsJsonObject("message").get("content").getAsString();
+        boolean cut = r.has("done_reason") && "length".equals(r.get("done_reason").getAsString());
+        // Empty and not cut off: the model had nothing to say (an entity the source doesn't cover)
+        return text.isBlank() && !cut ? "NOT_COVERED" : text;
     }
 
     // ---------------------------------------------------------------- OpenAI-compatible (colibri, LM Studio, llama.cpp)
@@ -264,14 +276,14 @@ final class Llm {
         body.addProperty("model", model);
         body.addProperty("stream", false);
         body.addProperty("temperature", 0.2);
-        body.addProperty("max_tokens", MAX_NEW_TOKENS);
-        body.addProperty("enable_thinking", false);
+        body.addProperty("max_tokens", maxNewTokens());
+        body.addProperty("enable_thinking", localThinking);
         body.add("messages", messages(system, user));
         JsonObject r = post(trim(c.url()) + "/v1/chat/completions", body);
         var choice = r.getAsJsonArray("choices").get(0).getAsJsonObject();
         if (choice.has("finish_reason") && !choice.get("finish_reason").isJsonNull()
                 && "length".equals(choice.get("finish_reason").getAsString()))
-            log.accept("  warning: the model hit the " + MAX_NEW_TOKENS + "-token limit, so this answer is cut short");
+            log.accept("  warning: the model hit the " + maxNewTokens() + "-token limit, so this answer is cut short");
         return choice.getAsJsonObject("message").get("content").getAsString();
     }
 

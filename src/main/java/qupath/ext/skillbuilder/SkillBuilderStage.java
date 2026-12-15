@@ -77,6 +77,7 @@ public class SkillBuilderStage extends Stage {
     private static final StringProperty MODEL_OPENAI = PathPrefs.createPersistentPreference("ext.skillbuilder.openaiModel", "");
     private static final IntegerProperty MAX_SIDE = PathPrefs.createPersistentPreference("ext.skillbuilder.maxSide", 1024);
     private static final IntegerProperty LOCAL_TIMEOUT = PathPrefs.createPersistentPreference("ext.skillbuilder.localTimeoutMin", 10);
+    private static final BooleanProperty THINKING = PathPrefs.createPersistentPreference("ext.skillbuilder.localThinking", false);
     private static final BooleanProperty SKIP_EXISTING = PathPrefs.createPersistentPreference("ext.skillbuilder.skipExisting", true);
     private static final BooleanProperty IMAGES = PathPrefs.createPersistentPreference("ext.skillbuilder.images", true);
 
@@ -113,6 +114,7 @@ public class SkillBuilderStage extends Stage {
     private final CheckBox noLlmBox = new CheckBox("No LLM: copy the cleaned source text");
     private final CheckBox imagesBox = new CheckBox("Open-licence images from wiki pages");
     private final CheckBox skipBox = new CheckBox("Skip what already has a card or draft");
+    private final CheckBox thinkBox = new CheckBox("Local models think first (slower)");
     // Review
     private final ListView<String> draftList = new ListView<>();
     private final Map<String, Distill.DraftInfo> draftInfo = new LinkedHashMap<>();
@@ -279,6 +281,12 @@ public class SkillBuilderStage extends Stage {
         return grid;
     }
 
+    private javafx.scene.layout.FlowPane optionsRow() {
+        var p = new javafx.scene.layout.FlowPane(12, 4, noLlmBox, imagesBox, skipBox, thinkBox);
+        p.setAlignment(Pos.CENTER_LEFT);
+        return p;
+    }
+
     private static HBox row(Node... nodes) {
         var h = new HBox(6, nodes);
         h.setAlignment(Pos.CENTER_LEFT);
@@ -410,6 +418,7 @@ public class SkillBuilderStage extends Stage {
         var b = backendBox.getValue();
         String model = modelBox.getValue() == null ? "" : modelBox.getValue().strip();
         Llm.localTimeoutMinutes = Math.max(1, LOCAL_TIMEOUT.get());
+        Llm.localThinking = THINKING.get();
         String cmd = claudeCommand(CLAUDE_CMD.get());
         if (b == Llm.Backend.CLAUDE && !cmd.equals(CLAUDE_CMD.get() == null ? "" : CLAUDE_CMD.get().trim()))
             say("Note: the shared 'claude command' setting is '" + CLAUDE_CMD.get().trim()
@@ -471,6 +480,9 @@ public class SkillBuilderStage extends Stage {
         skipBox.selectedProperty().bindBidirectional(SKIP_EXISTING);
         skipBox.setTooltip(new Tooltip("Makes a rerun pick up where the last one stopped: entities that already have an approved card or "
                 + "a draft, or that the source doesn't cover, are not asked for again. Untick to redo everything."));
+        thinkBox.selectedProperty().bindBidirectional(THINKING);
+        thinkBox.setTooltip(new Tooltip("For Ollama and similar local models that can reason before they answer. Off (recommended): faster, and the "
+                + "whole answer budget goes to the card. On: slower, and the model may use up its limit before writing anything."));
         imagesBox.selectedProperty().bindBidirectional(IMAGES);
         imagesBox.setTooltip(new Tooltip("Downloads up to 3 images per page from Wikimedia Commons, CC BY / CC BY-SA / CC0 / public domain only"));
         var make = new Button("Make draft cards");
@@ -484,7 +496,8 @@ public class SkillBuilderStage extends Stage {
         note.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         note.setStyle("-fx-opacity: 0.75;");
         var box = new VBox(6, row(addWeb, addWiki, addDoc, remove), table, note,
-                row(entitiesField), row(noLlmBox, imagesBox, skipBox, new Label("  Selected sources, or all if none:"), make));
+                row(entitiesField), optionsRow(),
+                row(new Label("Selected sources, or all if none:"), make));
         box.setPadding(new Insets(8));
         return box;
     }
