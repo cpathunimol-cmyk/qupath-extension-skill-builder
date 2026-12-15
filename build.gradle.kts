@@ -6,7 +6,7 @@ plugins {
 qupathExtension {
     name = "qupath-extension-skill-builder"
     group = "io.github.qupath"
-    version = "0.1.0"
+    version = "0.1.1"
     description = "QuPath Skill Builder: build skills for QuPath LLM Assistant and fill them from web pages, documents and QuPath images"
     automaticModule = "io.github.qupath.extension.skillbuilder"
 }

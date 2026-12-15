@@ -17,7 +17,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /** One-shot text completions from Claude Code (CLI), Ollama, or an OpenAI-compatible server such as colibri. */
 final class Llm {
@@ -62,6 +67,42 @@ final class Llm {
     private static final Gson GSON = new Gson();
 
     private Llm() {
+    }
+
+    /** Seconds between "still waiting" lines while a model call is running. */
+    private static final int HEARTBEAT_SECONDS = 30;
+
+    private static final ScheduledExecutorService HEARTBEAT = Executors.newSingleThreadScheduledExecutor(r -> {
+        var t = new Thread(r, "skill-builder-heartbeat");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * Same as {@link #complete(Config, String, String)}, but writes a "still waiting" line to the log every
+     * {@value #HEARTBEAT_SECONDS} s, so a slow call can be told apart from a hung one.
+     */
+    static String complete(Config c, String system, String user, Consumer<String> log)
+            throws IOException, InterruptedException {
+        long t0 = System.nanoTime();
+        ScheduledFuture<?> beat = HEARTBEAT.scheduleAtFixedRate(() -> {
+            try {
+                log.accept("  ...still waiting on " + c.describe() + " (" + elapsed(System.nanoTime() - t0) + ")");
+            } catch (RuntimeException ignored) {
+                // never let a logging problem kill the schedule or the call
+            }
+        }, HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
+        try {
+            return complete(c, system, user);
+        } finally {
+            beat.cancel(false);
+        }
+    }
+
+    /** "45s" or "2m10s". */
+    static String elapsed(long nanos) {
+        long s = TimeUnit.NANOSECONDS.toSeconds(nanos);
+        return s < 60 ? s + "s" : (s / 60) + "m" + String.format("%02d", s % 60) + "s";
     }
 
     static String complete(Config c, String system, String user) throws IOException, InterruptedException {

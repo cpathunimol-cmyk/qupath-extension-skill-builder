@@ -53,7 +53,7 @@ final class Pipeline {
                 entities.add(f.title());
             } else {
                 log.accept("  asking " + o.llm().describe() + " which entities this source covers...");
-                entities = Distill.listEntities(f, o.llm());
+                entities = Distill.listEntities(f, o.llm(), log);
                 log.accept("  entities: " + String.join(", ", entities));
             }
             int n = 0;

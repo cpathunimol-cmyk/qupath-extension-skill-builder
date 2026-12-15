@@ -268,18 +268,29 @@ final class Ingest {
 
     /** PDF text with a [p. N] marker at the start of each page, so cards can cite pages. */
     private static Pdf pdf(byte[] data, Consumer<String> log) throws IOException {
+        long t0 = System.nanoTime();
+        long lastNote = t0;
+        log.accept(String.format("  reading PDF (%.1f MB)...", data.length / 1_048_576.0));
         try (var doc = Loader.loadPDF(data)) {
             var stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
             var sb = new StringBuilder();
             int n = doc.getNumberOfPages();
+            log.accept("  " + n + " page(s), extracting text...");
             for (int i = 1; i <= n; i++) {
                 stripper.setStartPage(i);
                 stripper.setEndPage(i);
                 String t = stripper.getText(doc).strip();
                 if (!t.isEmpty())
                     sb.append("[p. ").append(i).append("]\n").append(fixPdfText(t)).append("\n\n");
+                // slow or very long PDFs: say where we are, at most every 10 s
+                long now = System.nanoTime();
+                if (i < n && now - lastNote > 10_000_000_000L) {
+                    log.accept("  ...page " + i + "/" + n + " (" + Llm.elapsed(now - t0) + ")");
+                    lastNote = now;
+                }
             }
+            log.accept("  text extracted from " + n + " page(s) in " + Llm.elapsed(System.nanoTime() - t0));
             String title = doc.getDocumentInformation() == null ? null : doc.getDocumentInformation().getTitle();
             String text = sb.toString();
             if (text.replaceAll("\\[p\\. \\d+]|\\s", "").length() < 100 * Math.max(1, Math.min(n, 3)))

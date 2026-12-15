@@ -85,7 +85,7 @@ final class Distill {
     // ---------------------------------------------------------------- entities
 
     /** Asks the model which entities the source covers well enough for a card. */
-    static List<String> listEntities(Ingest.Fetched f, Llm.Config llm) throws IOException, InterruptedException {
+    static List<String> listEntities(Ingest.Fetched f, Llm.Config llm, Consumer<String> log) throws IOException, InterruptedException {
         String text = f.text();
         int budget = llm.sourceBudget();
         if (text.length() > budget) {
@@ -108,7 +108,7 @@ final class Distill {
                 + "a grading system, an IHC panel or a reporting protocol. Use the text's own names, in its language. "
                 + "Reply with a JSON array of strings only, at most 25 items, most important first.\n\n"
                 + "TEXT (" + f.title() + "):\n\"\"\"\n" + text + "\n\"\"\"";
-        String reply = Llm.complete(llm, system, user);
+        String reply = Llm.complete(llm, system, user, log);
         var out = new LinkedHashSet<String>();
         int a = reply.indexOf('['), b = reply.lastIndexOf(']');
         if (a >= 0 && b > a) {
@@ -198,7 +198,7 @@ final class Distill {
                     + "- Output only the card body in this layout (omit empty fields and sections, no title line):\n\n"
                     + cardTemplate(skill).strip() + "\n\n"
                     + "SOURCE TEXT (from " + f.citation() + "):\n\"\"\"\n" + excerpt + "\n\"\"\"";
-            body = cleanReply(Llm.complete(llm, system, user));
+            body = cleanReply(Llm.complete(llm, system, user, log));
             if (body.isBlank() || body.strip().startsWith("NOT_COVERED")) {
                 log.accept("  " + entity + ": not covered by this source - skipped");
                 return null;

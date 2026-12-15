@@ -49,6 +49,8 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1155,11 +1157,25 @@ public class SkillBuilderStage extends Stage {
         });
     }
 
+    private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
+
+    /** Appends a line to the log, prefixed with the time it was written (not the time the UI got round to showing it). */
     void say(String msg) {
+        String line = stamp(msg, LocalTime.now()) + "\n";
         if (Platform.isFxApplicationThread())
-            log.appendText(msg + "\n");
+            log.appendText(line);
         else
-            Platform.runLater(() -> log.appendText(msg + "\n"));
+            Platform.runLater(() -> log.appendText(line));
+    }
+
+    /** "[10:03:41] text"; leading blank lines stay in front of the stamp, and blank messages are left blank. */
+    static String stamp(String msg, LocalTime t) {
+        if (msg == null || msg.isBlank())
+            return msg == null ? "" : msg;
+        int i = 0;
+        while (i < msg.length() && msg.charAt(i) == '\n')
+            i++;
+        return msg.substring(0, i) + "[" + LOG_TIME.format(t) + "] " + msg.substring(i);
     }
 
     private boolean confirm(String msg) {
